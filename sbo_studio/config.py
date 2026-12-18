@@ -24,6 +24,33 @@ DEFAULT_CFG = {
 
 KEY_PRESETS = {"Verde": (0, 255, 0), "Azul": (0, 0, 255), "Magenta": (255, 0, 255)}
 
+# Estilo comum às fontes de texto (texto, relógio, cronômetro)
+TEXT_STYLE = {
+    "family": "Arial", "size": 72, "color": [255, 255, 255],
+    "bold": False, "italic": False, "align": "center",
+    "outline": 0, "outline_color": [0, 0, 0], "shadow": False,
+    "bg": False, "bg_color": [0, 0, 0], "bg_alpha": 60,
+}
+
+# Parâmetros padrão de cada tipo de fonte
+DEFAULTS = {
+    "monitor": {"index": 1},
+    "region": {"index": 1, "x": 0, "y": 0, "w": 800, "h": 600},
+    "window": {},
+    "camera": {"index": 0},
+    "image": {"path": ""},
+    "slideshow": {"folder": "", "interval": 5, "shuffle": False, "w": 1920, "h": 1080},
+    "video": {"path": "", "loop": True},
+    "text": {**TEXT_STYLE, "text": "Meu texto", "file": ""},
+    "clock": {**TEXT_STYLE, "fmt": "%H:%M:%S"},
+    "timer": {**TEXT_STYLE, "mode": "countdown", "seconds": 300, "end_text": "00:00:00"},
+    "color": {"color": [0, 120, 255], "alpha": 100, "w": 1920, "h": 1080},
+    "gradient": {"color": [255, 60, 60], "color2": [60, 60, 255], "angle": 90,
+                 "w": 1920, "h": 1080},
+}
+SIZED_KINDS = ("color", "gradient", "slideshow")   # nascem do tamanho da tela base
+TEXT_KINDS = ("text", "clock", "timer")
+
 
 def load_cfg():
     cfg = dict(DEFAULT_CFG)
@@ -72,13 +99,18 @@ class Source:
     def __init__(self, name, kind, param=None):
         self.uid = uuid.uuid4().hex
         self.name = name
-        self.kind = kind            # monitor | window | camera
+        self.kind = kind            # ver DEFAULTS
         self.param = param or {}
         self.x = self.y = 0.0
         self.w = self.h = 0.0       # 0 = ainda não ajustado (auto-fit no 1º frame)
         self.visible = True
         self.locked = False
         self.chroma = Chroma()
+        self.opacity = 100          # 0-100
+        self.brightness = 0         # -100..100
+        self.contrast = 100         # 0..300 (%)
+        self.saturation = 100       # 0..300 (%)
+        self.anchor = None          # (x, y) para manter a posição ao reajustar o tamanho
         self.last_raw = None        # último frame bruto (conta-gotas)
 
     def key(self):
@@ -88,12 +120,15 @@ class Source:
         return {"name": self.name, "kind": self.kind, "param": self.param,
                 "x": self.x, "y": self.y, "w": self.w, "h": self.h,
                 "visible": self.visible, "locked": self.locked,
-                "chroma": self.chroma.to_dict()}
+                "chroma": self.chroma.to_dict(), "opacity": self.opacity,
+                "brightness": self.brightness, "contrast": self.contrast,
+                "saturation": self.saturation}
 
     @staticmethod
     def from_dict(d):
         s = Source(d["name"], d["kind"], d.get("param"))
-        for k in ("x", "y", "w", "h", "visible", "locked"):
+        for k in ("x", "y", "w", "h", "visible", "locked",
+                  "opacity", "brightness", "contrast", "saturation"):
             setattr(s, k, d.get(k, getattr(s, k)))
         s.chroma = Chroma.from_dict(d.get("chroma"))
         return s

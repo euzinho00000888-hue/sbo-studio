@@ -14,13 +14,15 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout,
                                QWidget)
 
 from .audio import AudioEngine
-from .config import Model, Scene, Source, load_cfg, save_cfg
+from .config import TEXT_KINDS, Model, Scene, Source, load_cfg, save_cfg
 from .core import Engine
-from .dialogs import (KIND_LABEL, FiltersDialog, SettingsDialog, SourceDialog, StreamDialog)
+from .dialogs import (KIND_ICON, KIND_LABEL, KIND_MENU, FiltersDialog, SettingsDialog,
+                      SourceDialog, StreamDialog)
 from .output import OutputSession, find_ffmpeg
+from .sources import IMAGE_EXTS, VIDEO_EXTS
 from .widgets import MixerChannel, PreviewWidget
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def tbtn(text, tip, slot):
@@ -46,7 +48,7 @@ class SourceRow(QWidget):
         self.lock.setCheckable(True)
         self.lock.setChecked(src.locked)
         self.lock.setToolTip("Travar posição e tamanho no preview")
-        self.name = QLabel(src.name)
+        self.name = QLabel(f"{KIND_ICON.get(src.kind, '')} {src.name}")
         self.name.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.name.setStyleSheet("background:transparent;")
         lay.addWidget(self.name, 1)
@@ -83,6 +85,7 @@ class MainWindow(QMainWindow):
         self.rec_t0 = self.live_t0 = 0.0
         self.filters_dialog = None
         self.fps_now = 0.0
+        self.setAcceptDrops(True)
 
         self.audio = AudioEngine()
         self.audio.start(self.cfg)
@@ -152,6 +155,7 @@ class MainWindow(QMainWindow):
         # --- Fontes
         self.source_list = QListWidget()
         self.source_list.currentRowChanged.connect(self.on_source_row)
+        self.source_list.itemDoubleClicked.connect(lambda _it: self.open_properties())
         self.source_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.source_list.customContextMenuRequested.connect(self.source_ctx)
         add_btn = QToolButton()
@@ -160,8 +164,13 @@ class MainWindow(QMainWindow):
         add_btn.setFixedSize(28, 24)
         add_btn.setPopupMode(QToolButton.InstantPopup)
         am = QMenu(add_btn)
-        for k in ("monitor", "window", "camera"):
-            am.addAction(KIND_LABEL[k], lambda kk=k: self.add_source(kk))
+        for i, (group, kinds) in enumerate(KIND_MENU):
+            if i:
+                am.addSeparator()
+            am.addSection(group)
+            for k in kinds:
+                am.addAction(f"{KIND_ICON[k]}  {KIND_LABEL[k]}",
+                             lambda kk=k: self.add_source(kk))
         add_btn.setMenu(am)
         self.dock_sources = self.add_dock("Fontes", self.panel(
             self.source_list, [add_btn, tbtn("−", "Remover fonte", self.remove_source),
@@ -444,14 +453,34 @@ class MainWindow(QMainWindow):
         return f"{base} {n}"
 
     def add_source(self, kind):
-        d = SourceDialog(self, kind, None, self.unique_name(KIND_LABEL[kind]))
+        d = SourceDialog(self, kind, None, self.unique_name(KIND_LABEL[kind]),
+                         tuple(self.cfg["base"]))
         if d.exec():
             name, param = d.result_data()
-            src = Source(name, kind, param)
-            self.edit_scene.sources.insert(0, src)
-            self.selected = src
-            self.refresh_sources()
-            self.update_quickbar()
+            self.insert_source(Source(name, kind, param))
+
+    def insert_source(self, src):
+        self.edit_scene.sources.insert(0, src)
+        self.selected = src
+        self.refresh_sources()
+        self.update_quickbar()
+
+    # arrastar e soltar arquivos de imagem/vídeo na janela
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        for u in e.mimeData().urls():
+            p = u.toLocalFile()
+            ext = os.path.splitext(p)[1].lower()
+            base = os.path.basename(p)
+            if ext in IMAGE_EXTS:
+                self.insert_source(Source(self.unique_name(base), "image", {"path": p}))
+            elif ext in VIDEO_EXTS:
+                self.insert_source(Source(self.unique_name(base), "video",
+                                          {"path": p, "loop": True}))
+        e.acceptProposedAction()
 
     def remove_source(self):
         s = self.selected
@@ -501,9 +530,11 @@ class MainWindow(QMainWindow):
         s = self.selected
         if s is None:
             return
-        d = SourceDialog(self, s.kind, s)
+        d = SourceDialog(self, s.kind, s, base=tuple(self.cfg["base"]))
         if d.exec():
             s.name, s.param = d.result_data()
+            if s.kind in TEXT_KINDS and s.w > 0:
+                s.anchor = (s.x, s.y)        # texto editado continua no mesmo lugar
             s.w = s.h = 0  # reajusta ao novo conteúdo
             self.refresh_sources()
             self.update_quickbar()

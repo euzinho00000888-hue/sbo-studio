@@ -16,11 +16,28 @@ Ou baixe o `SBO-Studio.exe` na aba **Releases** (o FFmpeg já vem embutido).
 
 ## Fontes
 
-Botão `+` no painel **Fontes**:
+Botão `+` no painel **Fontes** (ou arraste imagens/vídeos para a janela). Duplo clique em uma fonte abre as propriedades.
 
+**Captura**
 - **Captura de monitor** – escolhe o monitor.
+- **Região da tela** – recorta uma área (X, Y, largura, altura) de um monitor.
 - **Captura de janela** – captura uma janela específica de outro app (PrintWindow), mesmo coberta por outras.
 - **Dispositivo de captura de vídeo** – webcam.
+
+**Mídia**
+- **Imagem** – PNG (com transparência), JPG, BMP, WebP, SVG e GIF/WebP animados.
+- **Apresentação de slides** – todas as imagens de uma pasta, com tempo por imagem, ordem aleatória e transição suave.
+- **Arquivo de vídeo** – MP4, MKV, AVI, MOV, WebM… com loop (sem áudio).
+
+**Texto**
+- **Texto** – várias linhas, qualquer fonte instalada, tamanho, cor, negrito/itálico, alinhamento, contorno, sombra e fundo. Pode ler de um arquivo `.txt` (atualiza sozinho a cada segundo).
+- **Relógio** – data e hora ao vivo, com formato personalizável (`%H:%M:%S`, `%d/%m/%Y`…).
+- **Cronômetro / Contagem regressiva** – com texto final configurável.
+
+**Cores**
+- **Cor sólida** (com opacidade) e **Gradiente** (duas cores + ângulo).
+
+Em **Filtros** toda fonte tem ainda **Opacidade, Brilho, Contraste e Saturação**, além do Chroma Key.
 
 Cada fonte tem 👁 (visibilidade) e 🔒 (trava posição e tamanho no preview). A ordem na lista é a ordem das camadas (topo = frente); use ↑ ↓.
 

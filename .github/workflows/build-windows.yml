@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   build:
     runs-on: windows-latest
@@ -23,7 +26,9 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt
+          pip install pyinstaller
+          pip list
 
       - name: Baixar FFmpeg estático
         shell: pwsh
@@ -36,7 +41,7 @@ jobs:
       - name: Compilar com PyInstaller
         shell: pwsh
         run: |
-          pyinstaller --noconsole --onefile --name "SBO-Studio" --add-binary "ffmpeg.exe;." --hidden-import win32timezone --collect-all sounddevice main.py
+          pyinstaller --noconsole --onefile --name "SBO-Studio" --add-binary "ffmpeg.exe;." --hidden-import win32timezone --hidden-import pyaudiowpatch --collect-all sounddevice main.py
 
       - name: Publicar artefato
         uses: actions/upload-artifact@v4

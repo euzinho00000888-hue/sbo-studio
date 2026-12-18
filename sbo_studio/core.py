@@ -8,6 +8,8 @@ import mss
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+from .sources import GRABBERS
+
 try:
     import win32gui
     import win32ui
@@ -130,8 +132,9 @@ class CameraGrabber:
 
 
 def make_grabber(src):
-    return {"monitor": MonitorGrabber, "window": WindowGrabber,
-            "camera": CameraGrabber}[src.kind](src.param)
+    table = {"monitor": MonitorGrabber, "window": WindowGrabber,
+             "camera": CameraGrabber, **GRABBERS}
+    return table[src.kind](src.param)
 
 
 # --------------------------------------------------------------------------
@@ -140,6 +143,10 @@ def make_grabber(src):
 def chroma_key(bgr, ch):
     """Devolve BGRA com alfa calculado pela distância de croma (Cr/Cb) à cor-chave."""
     r, g, b = ch.key_rgb()
+    base_alpha = None
+    if bgr.shape[2] == 4:                      # fontes com transparência própria
+        base_alpha = bgr[..., 3]
+        bgr = np.ascontiguousarray(bgr[..., :3])
     ycc = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb).astype(np.float32)
     kc = cv2.cvtColor(np.uint8([[[b, g, r]]]), cv2.COLOR_BGR2YCrCb)[0, 0].astype(np.float32)
     cr = ycc[..., 1] - 128.0
@@ -161,7 +168,31 @@ def chroma_key(bgr, ch):
         ycc[..., 2] = 128.0 + cb - proj * uy
     out = cv2.cvtColor(np.clip(ycc, 0, 255).astype(np.uint8), cv2.COLOR_YCrCb2BGR)
     a8 = (alpha * 255.0).astype(np.uint8)
+    if base_alpha is not None:
+        a8 = (a8.astype(np.uint16) * base_alpha // 255).astype(np.uint8)
     return np.dstack((out, a8))
+
+
+def adjust(img, s):
+    """Opacidade, brilho, contraste e saturação da fonte."""
+    if s.brightness or s.contrast != 100 or s.saturation != 100:
+        alpha = img[..., 3] if img.shape[2] == 4 else None
+        bgr = np.ascontiguousarray(img[..., :3])
+        if s.saturation != 100:
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            hsv[..., 1] = np.clip(hsv[..., 1].astype(np.float32) * s.saturation / 100.0,
+                                  0, 255).astype(np.uint8)
+            bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        if s.brightness or s.contrast != 100:
+            bgr = cv2.convertScaleAbs(bgr, alpha=s.contrast / 100.0, beta=s.brightness * 2.55)
+        img = bgr if alpha is None else np.dstack((bgr, alpha))
+    if s.opacity < 100:
+        if img.shape[2] == 3:
+            img = np.dstack((img, np.full(img.shape[:2], 255, np.uint8)))
+        else:
+            img = img.copy()
+        img[..., 3] = (img[..., 3].astype(np.uint16) * max(0, s.opacity) // 100).astype(np.uint8)
+    return img
 
 
 def blend(canvas, img, x, y):
@@ -248,7 +279,11 @@ class Engine(QThread):
             if src.w <= 0 or src.h <= 0:      # auto-fit no primeiro frame
                 s = min(1.0, W / fw, H / fh)
                 src.w, src.h = fw * s, fh * s
-                src.x, src.y = (W - src.w) / 2, (H - src.h) / 2
+                if src.anchor:                # mantém a posição ao editar propriedades
+                    src.x, src.y = src.anchor
+                    src.anchor = None
+                else:
+                    src.x, src.y = (W - src.w) / 2, (H - src.h) / 2
             w, h = int(round(src.w)), int(round(src.h))
             x, y = int(round(src.x)), int(round(src.y))
             if w < 2 or h < 2 or x >= W or y >= H or x + w <= 0 or y + h <= 0:
@@ -257,6 +292,7 @@ class Engine(QThread):
             img = cv2.resize(frame, (w, h), interpolation=interp)
             if src.chroma.enabled:
                 img = chroma_key(img, src.chroma)
+            img = adjust(img, src)
             blend(canvas, img, x, y)
         return canvas
 
