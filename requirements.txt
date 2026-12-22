@@ -3,6 +3,6 @@ mss>=9.0
 opencv-python>=4.8
 numpy>=1.26
 sounddevice>=0.4.6
-PyAudioWPatch>=0.2.12.14; sys_platform == "win32"
+PyAudioWPatch>=0.2.12.3; sys_platform == "win32"
 psutil>=5.9
 pywin32>=306; sys_platform == "win32"
