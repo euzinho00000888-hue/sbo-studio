@@ -33,6 +33,17 @@ def _free_port():
     return p
 
 
+def video_codec_args(cfg):
+    enc = cfg.get("encoder", "x264")
+    if enc == "nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "cbr"]
+    if enc == "qsv":
+        return ["-c:v", "h264_qsv", "-preset", "veryfast"]
+    if enc == "amf":
+        return ["-c:v", "h264_amf", "-quality", "speed"]
+    return ["-c:v", "libx264", "-preset", cfg.get("x264_preset", "veryfast")]
+
+
 class OutputSession:
     """kind: 'rec' (target = caminho do arquivo) ou 'live' (target = URL RTMP completa)."""
 
@@ -58,7 +69,7 @@ class OutputSession:
                "-thread_queue_size", "512", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{self.size[0]}x{self.size[1]}",
                "-framerate", str(fps), "-i", "-",
                "-thread_queue_size", "512", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", f"tcp://127.0.0.1:{self.port}?listen=1",
-               "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+               *video_codec_args(c), "-pix_fmt", "yuv420p",
                "-b:v", f"{vb}k", "-maxrate", f"{vb}k", "-bufsize", f"{vb * 2}k", "-g", str(fps * 2),
                "-c:a", "aac", "-b:a", f"{int(c['abitrate'])}k"]
         if self.kind == "live":

@@ -19,18 +19,21 @@ Ou baixe o `SBO-Studio.exe` na aba **Releases** (o FFmpeg já vem embutido).
 Botão `+` no painel **Fontes**:
 
 - **Captura de monitor** – escolhe o monitor.
-- **Captura de janela** – captura uma janela específica de outro app (PrintWindow), mesmo coberta por outras. Agora captura apenas a **área de cliente** (sem barra de título nem bordas da janela).
+- **Captura de janela** – captura uma janela específica de outro app (PrintWindow), mesmo coberta por outras.
 - **Dispositivo de captura de vídeo** – webcam.
-- **Imagem** – carrega um arquivo estático (png/jpg/bmp/webp…) como uma fonte.
-- **Texto** – renderiza um texto estático com tamanho configurável.
 
-Cada fonte tem ◉/○ (visibilidade) e █/□ (trava posição e tamanho no preview). Cada fonte também tem **Preenchimento**:
+- **Imagem** – PNG/JPG/BMP/WEBP (PNG com transparência é respeitado).
+- **Cor sólida** – preenche a tela com uma cor (fundos).
+- **Texto** – qualquer fonte instalada, cor, fundo, alinhamento, várias linhas.
 
-- **Ajustar (com bordas)**: mantém a proporção; pode sobrar borda ao redor.
-- **Preencher tela (cortar)**: preenche o canvas inteiro cortando as bordas (sem área preta).
-- **Esticar**: distorce para preencher o canvas.
+Cada fonte tem os botões de olho (visibilidade) e cadeado (trava posição e tamanho no preview).
 
-A ordem na lista é a ordem das camadas (topo = frente); use ↑ ↓.
+### Captura de janela
+
+Por padrão captura **somente o conteúdo** da janela: sem barra de título/ícone e sem a moldura preta
+que o Windows 10/11 adiciona. Em *Propriedades* dá para desligar isso, cortar bordas pretas
+automaticamente ou usar a cópia da tela como plano B. Se ainda sobrar faixa preta por a janela ter
+proporção diferente da tela, use **Editar → Ajustar tela ao tamanho da fonte**. A ordem na lista é a ordem das camadas (topo = frente); use ↑ ↓.
 
 ## Controles no preview
 
@@ -42,7 +45,19 @@ A ordem na lista é a ordem das camadas (topo = frente); use ↑ ↓.
 | Ajuste fino | Setas do teclado = 1 px (com Shift = 10 px) |
 | Ajustar à tela | `Ctrl+F` (botão direito → Transformar) |
 | Centralizar na tela | `Ctrl+D` (botão direito → Transformar) |
-| Travar | Cadeado 🔒 na lista de Fontes: bloqueia mover e redimensionar |
+| Travar | Cadeado na lista de Fontes: bloqueia mover e redimensionar |
+| Ímã e guias | Ao mover, a fonte gruda nas bordas/centro da tela e de outras fontes (**Ctrl** desliga) |
+| Duplicar / remover | `Ctrl+Shift+D` / `Delete` |
+
+## Filtros
+
+Além do Chroma Key: **Corte e espelhamento** (esquerda/topo/direita/baixo, espelhar H/V) e
+**Cor e opacidade** (brilho, contraste, saturação, opacidade).
+
+## Atalhos
+
+`F9` gravar · `F10` transmitir · `F12` capturar tela (PNG em `Vídeos/Capturas`) ·
+`Ctrl+F` ajustar à tela · `Ctrl+D` centralizar.
 
 ## Chroma Key (Tela Verde)
 
@@ -62,7 +77,7 @@ Dica: coloque a *Captura de janela* **acima** da *Captura de monitor* na lista d
 
 - **Iniciar gravação** salva em `Vídeos` (pasta configurável) em `.mp4` ou `.mkv`.
 - **Iniciar transmissão** pede URL RTMP e chave de transmissão.
-- **Configurações**: resolução base/saída, FPS, bitrates, pasta, microfone e áudio do desktop.
+- **Configurações**: resolução base/saída, FPS, codificador (x264, NVENC, QuickSync, AMF), bitrates, pasta, microfone e áudio do desktop.
 - **Modo estúdio**: dois previews (Preview editável e Programa); a cena só vai ao ar ao clicar em **Transição** (Corte ou Esmaecer).
 
 Logs do FFmpeg: `~/.sbo_studio/ffmpeg_rec.log` e `ffmpeg_live.log`.
@@ -70,3 +85,7 @@ Logs do FFmpeg: `~/.sbo_studio/ffmpeg_rec.log` e `ffmpeg_live.log`.
 ## Build
 
 O workflow `.github/workflows/build-windows.yml` roda a cada push na `main` (ou manualmente), embute o `ffmpeg.exe`, gera `SBO-Studio.exe` com PyInstaller (`--noconsole --onefile`), publica o artefato e anexa em uma Release.
+
+## Enviar para o GitHub pelo Termux
+
+Veja [docs/TERMUX-GITHUB.md](docs/TERMUX-GITHUB.md).

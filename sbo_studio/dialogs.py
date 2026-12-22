@@ -1,20 +1,27 @@
 """Diálogos: fonte, filtros (Chroma Key), conta-gotas, configurações e transmissão."""
 import cv2
 import mss
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPushButton, QSlider, QSpinBox,
-                               QVBoxLayout, QWidget)
+                               QFileDialog, QFontComboBox, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+                               QPushButton, QSlider, QSpinBox, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 from .audio import input_device_names
 from .config import KEY_PRESETS
 from .core import list_windows
+from .fx import cropped_size
+from .icons import icon
 
 KIND_LABEL = {"monitor": "Captura de monitor", "window": "Captura de janela",
-              "camera": "Dispositivo de captura de vídeo",
-              "image": "Imagem", "text": "Texto"}
+              "camera": "Dispositivo de captura de vídeo", "image": "Imagem",
+              "color": "Cor sólida", "text": "Texto"}
+KIND_ICON = {"monitor": "monitor", "window": "window", "camera": "camera",
+             "image": "image", "color": "color", "text": "text"}
+ENCODERS = [("x264 (CPU)", "x264"), ("NVENC (placa NVIDIA)", "nvenc"),
+            ("QuickSync (Intel)", "qsv"), ("AMF (placa AMD)", "amf")]
 
 
 def _buttons(dlg, ok="OK"):
@@ -26,12 +33,37 @@ def _buttons(dlg, ok="OK"):
     return bb
 
 
+class ColorButton(QPushButton):
+    """Botão que mostra a cor escolhida e abre o seletor de cores."""
+
+    def __init__(self, color="#ffffff"):
+        super().__init__()
+        self.color = QColor(color)
+        self.setFixedWidth(84)
+        self.clicked.connect(self.choose)
+        self.paint()
+
+    def paint(self):
+        fg = "#000" if self.color.lightness() > 128 else "#fff"
+        self.setText(self.color.name().upper())
+        self.setStyleSheet(f"background:{self.color.name()}; color:{fg};")
+
+    def choose(self):
+        c = QColorDialog.getColor(self.color, self, "Escolher cor")
+        if c.isValid():
+            self.color = c
+            self.paint()
+
+    def hex(self):
+        return self.color.name()
+
+
 class SourceDialog(QDialog):
     def __init__(self, parent, kind, src=None, default_name=""):
         super().__init__(parent)
         self.kind = kind
         self.setWindowTitle("Propriedades" if src else f"Adicionar: {KIND_LABEL[kind]}")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(440)
         form = QFormLayout(self)
         self.name = QLineEdit(src.name if src else default_name)
         form.addRow("Nome:", self.name)
@@ -44,68 +76,120 @@ class SourceDialog(QDialog):
             i = self.combo.findData(p.get("index", 1))
             self.combo.setCurrentIndex(max(0, i))
             form.addRow("Monitor:", self.combo)
+            self.cursor = QCheckBox("Capturar cursor do mouse")
+            self.cursor.setChecked(bool(p.get("cursor", True)))
+            form.addRow("", self.cursor)
         elif kind == "window":
             self.combo = QComboBox()
-            for h, t in list_windows():
-                self.combo.addItem(t[:80], (h, t))
-            if p.get("title"):
-                i = self.combo.findText(p["title"][:80])
-                if i < 0:
-                    self.combo.addItem(p["title"][:80], (p.get("hwnd", 0), p["title"]))
-                    i = self.combo.count() - 1
-                self.combo.setCurrentIndex(i)
-            form.addRow("Janela:", self.combo)
-        elif kind == "image":
+            self.reload_windows(p)
+            refresh = QPushButton()
+            refresh.setIcon(icon("refresh"))
+            refresh.setIconSize(QSize(16, 16))
+            refresh.setToolTip("Atualizar lista de janelas")
+            refresh.setFixedWidth(34)
+            refresh.clicked.connect(lambda checked=False: self.reload_windows({}))
             row = QHBoxLayout()
-            self.img_path = QLineEdit(p.get("path", ""))
-            self.img_path.setPlaceholderText("Caminho da imagem (png/jpg/bmp…)")
-            btn = QPushButton("…")
-            btn.setFixedSize(24, 24)
-            btn.clicked.connect(self.pick_image)
-            row.addWidget(self.img_path)
-            row.addWidget(btn)
-            form.addRow("Arquivo:", row)
-        elif kind == "text":
-            self.txt_text = QLineEdit(p.get("text", "Texto"))
-            self.txt_size = QSpinBox()
-            self.txt_size.setRange(10, 200)
-            self.txt_size.setValue(int(p.get("size", 40)))
-            form.addRow("Texto:", self.txt_text)
-            form.addRow("Tamanho:", self.txt_size)
-        else:
+            row.addWidget(self.combo, 1)
+            row.addWidget(refresh)
+            form.addRow("Janela:", row)
+            self.client_only = QCheckBox("Somente o conteúdo (sem barra de título, ícone e bordas)")
+            self.client_only.setChecked(bool(p.get("client_only", True)))
+            self.trim = QCheckBox("Cortar bordas pretas automaticamente")
+            self.trim.setChecked(bool(p.get("trim_black", False)))
+            self.fallback = QCheckBox("Se a captura vier preta, copiar da tela (janela visível)")
+            self.fallback.setChecked(bool(p.get("screen_fallback", False)))
+            for c in (self.client_only, self.trim, self.fallback):
+                form.addRow("", c)
+        elif kind == "camera":
             self.spin = QSpinBox()
             self.spin.setRange(0, 9)
             self.spin.setValue(int(p.get("index", 0)))
             form.addRow("Dispositivo nº:", self.spin)
-        self.fill = QComboBox()
-        self.fill.addItems(["Ajustar (com bordas)", "Preencher tela (cortar)", "Esticar"])
-        fill_map_inv = {"fit": "Ajustar (com bordas)", "fill": "Preencher tela (cortar)", "stretch": "Esticar"}
-        cur = src.fill if src else "fit"
-        self.fill.setCurrentText(fill_map_inv.get(cur, "Ajustar (com bordas)"))
-        form.addRow("Preenchimento:", self.fill)
+        elif kind == "image":
+            self.path = QLineEdit(p.get("path", ""))
+            br = QPushButton()
+            br.setIcon(icon("folder"))
+            br.setIconSize(QSize(16, 16))
+            br.setFixedWidth(34)
+            br.clicked.connect(self.browse_image)
+            row = QHBoxLayout()
+            row.addWidget(self.path, 1)
+            row.addWidget(br)
+            form.addRow("Arquivo:", row)
+        elif kind == "color":
+            self.color = ColorButton(p.get("color", "#2d5a88"))
+            form.addRow("Cor:", self.color)
+        elif kind == "text":
+            self.text = QPlainTextEdit(p.get("text", "Meu texto"))
+            self.text.setFixedHeight(80)
+            form.addRow("Texto:", self.text)
+            self.font = QFontComboBox()
+            self.font.setCurrentText(p.get("font", "Segoe UI"))
+            form.addRow("Fonte:", self.font)
+            self.size = QSpinBox()
+            self.size.setRange(8, 400)
+            self.size.setSuffix(" px")
+            self.size.setValue(int(p.get("size", 64)))
+            form.addRow("Tamanho:", self.size)
+            self.bold = QCheckBox("Negrito")
+            self.bold.setChecked(bool(p.get("bold", False)))
+            form.addRow("", self.bold)
+            self.align = QComboBox()
+            for lab, val in (("Esquerda", "left"), ("Centro", "center"), ("Direita", "right")):
+                self.align.addItem(lab, val)
+            self.align.setCurrentIndex(max(0, self.align.findData(p.get("align", "left"))))
+            form.addRow("Alinhamento:", self.align)
+            self.tcolor = ColorButton(p.get("color", "#ffffff"))
+            form.addRow("Cor do texto:", self.tcolor)
+            self.use_bg = QCheckBox("Cor de fundo")
+            self.use_bg.setChecked(bool(p.get("bg")))
+            self.bg = ColorButton(p.get("bg") or "#000000")
+            row = QHBoxLayout()
+            row.addWidget(self.use_bg)
+            row.addWidget(self.bg)
+            row.addStretch(1)
+            form.addRow("", row)
         form.addRow(_buttons(self))
 
-    def pick_image(self):
-        d, _ = QFileDialog.getOpenFileName(self, "Escolher imagem", "",
-                                           "Imagens (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)")
-        if d:
-            self.img_path.setText(d)
+    def reload_windows(self, p):
+        self.combo.clear()
+        for h, t in list_windows():
+            self.combo.addItem(t[:80], (h, t))
+        if p.get("title"):
+            i = self.combo.findText(p["title"][:80])
+            if i < 0:
+                self.combo.addItem(p["title"][:80], (p.get("hwnd", 0), p["title"]))
+                i = self.combo.count() - 1
+            self.combo.setCurrentIndex(i)
+
+    def browse_image(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Escolher imagem", self.path.text(),
+                                           "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if f:
+            self.path.setText(f)
 
     def result_data(self):
         name = self.name.text().strip() or KIND_LABEL[self.kind]
-        if self.kind == "monitor":
-            param = {"index": self.combo.currentData() or 1}
-        elif self.kind == "window":
+        k = self.kind
+        if k == "monitor":
+            param = {"index": self.combo.currentData() or 1, "cursor": self.cursor.isChecked()}
+        elif k == "window":
             d = self.combo.currentData()
             param = {"hwnd": d[0], "title": d[1]} if d else {}
-        elif self.kind == "image":
-            param = {"path": self.img_path.text().strip()}
-        elif self.kind == "text":
-            param = {"text": self.txt_text.text().strip(), "size": self.txt_size.value()}
-        else:
+            param.update(client_only=self.client_only.isChecked(), trim_black=self.trim.isChecked(),
+                         screen_fallback=self.fallback.isChecked())
+        elif k == "camera":
             param = {"index": self.spin.value()}
-        fill_map = {"Ajustar (com bordas)": "fit", "Preencher tela (cortar)": "fill", "Esticar": "stretch"}
-        return name, param, fill_map[self.fill.currentText()]
+        elif k == "image":
+            param = {"path": self.path.text().strip()}
+        elif k == "color":
+            param = {"color": self.color.hex()}
+        else:
+            param = {"text": self.text.toPlainText(), "font": self.font.currentFont().family(),
+                     "size": self.size.value(), "bold": self.bold.isChecked(),
+                     "align": self.align.currentData(), "color": self.tcolor.hex(),
+                     "bg": self.bg.hex() if self.use_bg.isChecked() else ""}
+        return name, param
 
 
 class PickLabel(QLabel):
@@ -149,9 +233,9 @@ class FiltersDialog(QDialog):
 
     def __init__(self, parent, src):
         super().__init__(parent)
-        self.src, self.ch = src, src.chroma
+        self.src, self.ch, self.fx = src, src.chroma, src.fx
         self.setWindowTitle(f"Filtros para '{src.name}'")
-        self.resize(680, 400)
+        self.resize(700, 460)
         root = QHBoxLayout(self)
         left = QListWidget()
         left.setMaximumWidth(210)
@@ -159,12 +243,31 @@ class FiltersDialog(QDialog):
         self.item.setFlags(self.item.flags() | Qt.ItemIsUserCheckable)
         self.item.setCheckState(Qt.Checked if self.ch.enabled else Qt.Unchecked)
         left.addItem(self.item)
-        left.setCurrentRow(0)
-        left.itemChanged.connect(lambda it: self._set("enabled", it.checkState() == Qt.Checked))
+        left.addItem(QListWidgetItem("Corte e espelhamento"))
+        left.addItem(QListWidgetItem("Cor e opacidade"))
+        left.itemChanged.connect(
+            lambda it: self._set(self.ch, "enabled", it.checkState() == Qt.Checked) if it is self.item else None)
         root.addWidget(left)
 
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.page_chroma())
+        self.stack.addWidget(self.page_crop())
+        self.stack.addWidget(self.page_color())
+        left.currentRowChanged.connect(self.stack.setCurrentIndex)
+        left.setCurrentRow(0)
+
         right = QVBoxLayout()
-        form = QFormLayout()
+        right.addWidget(self.stack, 1)
+        close = QPushButton("Fechar")
+        close.clicked.connect(self.close)
+        right.addWidget(close, 0, Qt.AlignRight)
+        root.addLayout(right, 1)
+        self.update_swatch()
+
+    # ---- páginas
+    def page_chroma(self):
+        w = QWidget()
+        form = QFormLayout(w)
         self.preset = QComboBox()
         self.preset.addItems(list(KEY_PRESETS) + ["Personalizado"])
         self.preset.setCurrentText(self.ch.preset)
@@ -174,38 +277,94 @@ class FiltersDialog(QDialog):
         self.color_btn = QPushButton("Cor…")
         self.color_btn.clicked.connect(self.pick_color)
         self.drop_btn = QPushButton("Conta-gotas")
+        self.drop_btn.setIcon(icon("eyedropper"))
+        self.drop_btn.setIconSize(QSize(16, 16))
         self.drop_btn.clicked.connect(self.eyedropper)
         crow.addWidget(self.color_btn)
         crow.addWidget(self.drop_btn)
         form.addRow("Cor personalizada:", crow)
         for label, attr in (("Similaridade", "similarity"), ("Suavidade", "smoothness"),
                             ("Redução de derramamento de cor", "spill")):
-            form.addRow(label + ":", self._slider(attr))
-        right.addLayout(form)
-        right.addStretch(1)
-        close = QPushButton("Fechar")
-        close.clicked.connect(self.close)
-        right.addWidget(close, 0, Qt.AlignRight)
-        root.addLayout(right, 1)
-        self.update_swatch()
+            form.addRow(label + ":", self._slider(self.ch, attr, 1, 1000))
+        return w
 
-    def _set(self, attr, val):
-        setattr(self.ch, attr, val)
+    def page_crop(self):
+        w = QWidget()
+        form = QFormLayout(w)
+        self.crop_spins = []
+        for i, label in enumerate(("Esquerda", "Topo", "Direita", "Baixo")):
+            sp = QSpinBox()
+            sp.setRange(0, 8000)
+            sp.setSuffix(" px")
+            sp.setValue(int(self.fx.crop[i]))
+            sp.valueChanged.connect(lambda v, i=i: self.on_crop(i, v))
+            self.crop_spins.append(sp)
+            form.addRow(label + ":", sp)
+        fh = QCheckBox("Espelhar horizontalmente")
+        fh.setChecked(self.fx.flip_h)
+        fh.toggled.connect(lambda v: self._set(self.fx, "flip_h", v))
+        fv = QCheckBox("Espelhar verticalmente")
+        fv.setChecked(self.fx.flip_v)
+        fv.toggled.connect(lambda v: self._set(self.fx, "flip_v", v))
+        form.addRow("", fh)
+        form.addRow("", fv)
+        reset = QPushButton("Redefinir corte")
+        reset.clicked.connect(lambda: [sp.setValue(0) for sp in self.crop_spins])
+        form.addRow("", reset)
+        return w
 
-    def _slider(self, attr):
+    def page_color(self):
+        w = QWidget()
+        form = QFormLayout(w)
+        self.color_sliders = {}
+        for label, attr, lo, hi, dflt in (("Brilho", "brightness", -100, 100, 0),
+                                          ("Contraste", "contrast", -100, 100, 0),
+                                          ("Saturação", "saturation", 0, 200, 100),
+                                          ("Opacidade", "opacity", 0, 100, 100)):
+            sl = self._slider(self.fx, attr, lo, hi)
+            self.color_sliders[attr] = (sl, dflt)
+            form.addRow(label + ":", sl)
+        reset = QPushButton("Redefinir cor e opacidade")
+        reset.clicked.connect(self.reset_color)
+        form.addRow("", reset)
+        return w
+
+    def reset_color(self):
+        for sl, dflt in self.color_sliders.values():
+            sl.findChild(QSpinBox).setValue(dflt)
+
+    # ---- helpers
+    @staticmethod
+    def _set(obj, attr, val):
+        setattr(obj, attr, val)
+
+    def on_crop(self, i, v):
+        old, new = list(self.fx.crop), list(self.fx.crop)
+        new[i] = v
+        s, raw = self.src, self.src.last_raw
+        if raw is not None and s.w > 0 and s.h > 0:
+            ow, oh = cropped_size(raw.shape, old)
+            nw, nh = cropped_size(raw.shape, new)
+            sx, sy = s.w / ow, s.h / oh
+            s.x += (new[0] - old[0]) * sx      # o conteúdo visível fica no mesmo lugar
+            s.y += (new[1] - old[1]) * sy
+            s.w, s.h = nw * sx, nh * sy
+        self.fx.crop = new
+
+    def _slider(self, obj, attr, lo, hi):
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         sl = QSlider(Qt.Horizontal)
-        sl.setRange(1, 1000)
+        sl.setRange(lo, hi)
         sp = QSpinBox()
-        sp.setRange(1, 1000)
-        v = getattr(self.ch, attr)
+        sp.setRange(lo, hi)
+        v = getattr(obj, attr)
         sl.setValue(v)
         sp.setValue(v)
         sl.valueChanged.connect(sp.setValue)
         sp.valueChanged.connect(sl.setValue)
-        sp.valueChanged.connect(lambda x: self._set(attr, x))
+        sp.valueChanged.connect(lambda x: self._set(obj, attr, x))
         h.addWidget(sl, 1)
         h.addWidget(sp)
         return w
@@ -284,17 +443,29 @@ class SettingsDialog(QDialog):
             self.mic.addItem(n, n)
         i = self.mic.findData(cfg["mic_device"])
         self.mic.setCurrentIndex(max(0, i))
+        self.enc = QComboBox()
+        for lab, val in ENCODERS:
+            self.enc.addItem(lab, val)
+        self.enc.setCurrentIndex(max(0, self.enc.findData(cfg.get("encoder", "x264"))))
+        self.preset = QComboBox()
+        self.preset.addItems(["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"])
+        self.preset.setCurrentText(cfg.get("x264_preset", "veryfast"))
+        self.snap = QCheckBox("Ímã e guias ao mover fontes (segure Ctrl para desligar)")
+        self.snap.setChecked(bool(cfg.get("snap", True)))
         self.desk = QCheckBox("Capturar áudio do desktop (loopback)")
         self.desk.setChecked(cfg["desktop_audio"])
         form.addRow("Resolução base (tela):", self.base)
         form.addRow("Resolução de saída:", self.out)
         form.addRow("FPS:", self.fps)
+        form.addRow("Codificador:", self.enc)
+        form.addRow("Preset do x264:", self.preset)
         form.addRow("Bitrate de vídeo:", self.vb)
         form.addRow("Bitrate de áudio:", self.ab)
         form.addRow("Formato de gravação:", self.fmt)
         form.addRow("Pasta de saída:", frow)
         form.addRow("Microfone:", self.mic)
         form.addRow("", self.desk)
+        form.addRow("", self.snap)
         form.addRow(_buttons(self, "Aplicar"))
 
     def browse(self):
@@ -317,6 +488,8 @@ class SettingsDialog(QDialog):
         c["fps"], c["vbitrate"], c["abitrate"] = self.fps.value(), self.vb.value(), self.ab.value()
         c["fmt"], c["folder"] = self.fmt.currentText(), self.folder.text()
         c["mic_device"], c["desktop_audio"] = self.mic.currentData() or "", self.desk.isChecked()
+        c["encoder"], c["x264_preset"] = self.enc.currentData(), self.preset.currentText()
+        c["snap"] = self.snap.isChecked()
 
 
 class StreamDialog(QDialog):

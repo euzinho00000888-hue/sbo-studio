@@ -20,6 +20,10 @@ DEFAULT_CFG = {
     "profile": "Sem nome",
     "collection": "Sem nome",
     "stream_url": "rtmp://a.rtmp.youtube.com/live2",
+    "encoder": "x264",          # x264 | nvenc | qsv | amf
+    "x264_preset": "veryfast",
+    "snap": True,               # ímã/guias ao mover fontes no preview
+    "always_on_top": False,
 }
 
 KEY_PRESETS = {"Verde": (0, 255, 0), "Azul": (0, 0, 255), "Magenta": (255, 0, 255)}
@@ -68,19 +72,46 @@ class Chroma:
         return c
 
 
+class Fx:
+    """Corte, espelhamento, cor e opacidade de uma fonte."""
+
+    def __init__(self):
+        self.opacity = 100                # 0-100
+        self.crop = [0, 0, 0, 0]          # esquerda, topo, direita, baixo (px do original)
+        self.flip_h = False
+        self.flip_v = False
+        self.brightness = 0               # -100..100
+        self.contrast = 0                 # -100..100
+        self.saturation = 100             # 0..200
+
+    def to_dict(self):
+        d = dict(self.__dict__)
+        d["crop"] = list(self.crop)
+        return d
+
+    @staticmethod
+    def from_dict(d):
+        f = Fx()
+        for k, v in (d or {}).items():
+            if hasattr(f, k):
+                setattr(f, k, list(v) if k == "crop" else v)
+        return f
+
+
 class Source:
     def __init__(self, name, kind, param=None):
         self.uid = uuid.uuid4().hex
         self.name = name
-        self.kind = kind            # monitor | window | camera
+        self.kind = kind            # monitor | window | camera | image | color | text
         self.param = param or {}
         self.x = self.y = 0.0
         self.w = self.h = 0.0       # 0 = ainda não ajustado (auto-fit no 1º frame)
         self.visible = True
         self.locked = False
         self.chroma = Chroma()
-        self.last_raw = None        # último frame bruto (conta-gotas)
-        self.fill = "fit"           # "fit" | "fill" | "stretch"
+        self.fx = Fx()
+        self.last_raw = None        # último frame bruto (conta-gotas e corte)
+        self.native = None          # (largura, altura) do frame depois de corte/espelho
 
     def key(self):
         return (self.kind, json.dumps(self.param, sort_keys=True))
@@ -89,15 +120,17 @@ class Source:
         return {"name": self.name, "kind": self.kind, "param": self.param,
                 "x": self.x, "y": self.y, "w": self.w, "h": self.h,
                 "visible": self.visible, "locked": self.locked,
-                "fill": self.fill, "chroma": self.chroma.to_dict()}
+                "chroma": self.chroma.to_dict(), "fx": self.fx.to_dict(), "ver": 2}
 
     @staticmethod
     def from_dict(d):
         s = Source(d["name"], d["kind"], d.get("param"))
         for k in ("x", "y", "w", "h", "visible", "locked"):
             setattr(s, k, d.get(k, getattr(s, k)))
-        s.fill = d.get("fill", "fit")
         s.chroma = Chroma.from_dict(d.get("chroma"))
+        s.fx = Fx.from_dict(d.get("fx"))
+        if s.kind == "window" and d.get("ver", 1) < 2:
+            s.w = s.h = 0           # captura de janela mudou (sem barra de título): reajusta
         return s
 
 
@@ -119,7 +152,7 @@ class Scene:
 class Model:
     def __init__(self):
         sc = Scene("Cena")
-        sc.sources.append(Source("Captura de monitor", "monitor", {"index": 1}))
+        sc.sources.append(Source("Captura de monitor", "monitor", {"index": 1, "cursor": True}))
         self.scenes = [sc]
 
     def to_dict(self):

@@ -1,8 +1,10 @@
 """Widgets customizados: preview interativo (estilo OBS), VU meter e canal do mixer."""
-from PySide6.QtCore import Qt, QPointF, QRectF, Signal
+from PySide6.QtCore import Qt, QPointF, QRectF, QSize, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPen, QBrush, QLinearGradient
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
+
+from .icons import icon
 
 # índices das alças: 0 TL, 1 T, 2 TR, 3 R, 4 BR, 5 B, 6 BL, 7 L
 LEFT, RIGHT = (0, 6, 7), (2, 3, 4)
@@ -21,6 +23,7 @@ class PreviewWidget(QWidget):
         self.mode = None
         self.drag_src = None
         self.hidx = -1
+        self.guides = []          # guias de ímã: ("v", x) / ("h", y) em coordenadas da tela
         self.orig = (0, 0, 0, 0)
         self.start = QPointF()
         self.setMouseTracking(True)
@@ -99,6 +102,17 @@ class PreviewWidget(QWidget):
                 p.setPen(QPen(QColor("#ff0000"), 2))
                 p.setBrush(Qt.NoBrush)
                 p.drawRect(rc)
+                if self.guides:
+                    p.setPen(QPen(QColor("#ff3fa4"), 1, Qt.DashLine))
+                    sc_ = self.scale()
+                    for kind, v in self.guides:
+                        if kind == "v":
+                            x_ = r.x() + v * sc_
+                            p.drawLine(QPointF(x_, r.top()), QPointF(x_, r.bottom()))
+                        else:
+                            y_ = r.y() + v * sc_
+                            p.drawLine(QPointF(r.left(), y_), QPointF(r.right(), y_))
+                    p.setPen(QPen(QColor("#ff0000"), 2))
                 if not sel.locked:
                     p.setBrush(QBrush(QColor("#ff0000")))
                     p.setPen(Qt.NoPen)
@@ -163,8 +177,13 @@ class PreviewWidget(QWidget):
             s = self.drag_src
             ox, oy, ow, oh = self.orig
             if self.mode == "move":
-                s.x = ox + cp.x() - self.start.x()
-                s.y = oy + cp.y() - self.start.y()
+                nx = ox + cp.x() - self.start.x()
+                ny = oy + cp.y() - self.start.y()
+                if self.main.cfg.get("snap", True) and not (e.modifiers() & Qt.ControlModifier):
+                    nx, ny = self.snap_move(s, nx, ny)
+                else:
+                    self.guides = []
+                s.x, s.y = nx, ny
             else:
                 self.resize_to(s, cp, bool(e.modifiers() & Qt.ShiftModifier))
             self.main.refresh_previews()
@@ -182,6 +201,34 @@ class PreviewWidget(QWidget):
 
     def mouseReleaseEvent(self, e):
         self.mode, self.drag_src = None, None
+        if self.guides:
+            self.guides = []
+            self.update()
+
+    def snap_move(self, s, nx, ny):
+        """Ímã nas bordas/centro da tela e das outras fontes (Ctrl desliga)."""
+        W, H = self.main.cfg["base"]
+        thr = 8.0 / max(self.scale(), 0.01)
+        xs, ys = [0.0, W / 2.0, float(W)], [0.0, H / 2.0, float(H)]
+        for o in self.scene().sources:
+            if o is s or not o.visible or o.w <= 0:
+                continue
+            xs += [o.x, o.x + o.w / 2.0, o.x + o.w]
+            ys += [o.y, o.y + o.h / 2.0, o.y + o.h]
+        nx, gx = self._snap_axis(nx, s.w, xs, thr)
+        ny, gy = self._snap_axis(ny, s.h, ys, thr)
+        self.guides = ([("v", gx)] if gx is not None else []) + ([("h", gy)] if gy is not None else [])
+        return nx, ny
+
+    @staticmethod
+    def _snap_axis(pos, size, targets, thr):
+        best = None
+        for off in (0.0, size / 2.0, size):
+            for t in targets:
+                d = t - (pos + off)
+                if abs(d) <= thr and (best is None or abs(d) < abs(best[0])):
+                    best = (d, t)
+        return (pos + best[0], best[1]) if best else (pos, None)
 
     def resize_to(self, s, cp, free):
         ox, oy, ow, oh = self.orig
@@ -227,16 +274,19 @@ class PreviewWidget(QWidget):
         m = QMenu(self)
         sel = self.main.selected
         if sel is not None:
-            m.addAction("Propriedades", self.main.open_properties)
-            m.addAction("Filtros", self.main.open_filters)
+            m.addAction(icon("settings"), "Propriedades", self.main.open_properties)
+            m.addAction(icon("filter"), "Filtros", self.main.open_filters)
+            m.addAction(icon("copy"), "Duplicar", self.main.duplicate_source)
             m.addSeparator()
-            tr = m.addMenu("Transformar")
-            a1 = tr.addAction("Ajustar à tela\tCtrl+F")
+            tr = m.addMenu(icon("resize"), "Transformar")
+            a1 = tr.addAction(icon("fit"), "Ajustar à tela\tCtrl+F")
             a1.triggered.connect(self.main.fit_to_screen)
-            a2 = tr.addAction("Centralizar na tela\tCtrl+D")
+            a2 = tr.addAction(icon("center"), "Centralizar na tela\tCtrl+D")
             a2.triggered.connect(self.main.center_on_screen)
+            a3 = tr.addAction(icon("monitor"), "Ajustar tela ao tamanho da fonte")
+            a3.triggered.connect(self.main.canvas_to_source)
             m.addSeparator()
-            m.addAction("Remover", self.main.remove_source)
+            m.addAction(icon("trash"), "Remover", self.main.remove_source)
         else:
             m.addAction("Nenhuma fonte selecionada").setEnabled(False)
         m.exec(gpos)
@@ -302,10 +352,14 @@ class MixerChannel(QWidget):
         btns = QHBoxLayout()
         self.mute = QToolButton()
         self.mute.setCheckable(True)
-        self.mute.setText("♪")
+        self.mute.setIcon(icon("volume"))
+        self.mute.setIconSize(QSize(16, 16))
+        self.mute.setToolTip("Silenciar")
         self.mute.toggled.connect(self.on_mute)
         gear = QToolButton()
-        gear.setText("≡")
+        gear.setIcon(icon("settings"))
+        gear.setIconSize(QSize(16, 16))
+        gear.setToolTip("Configurações de áudio")
         gear.clicked.connect(on_gear)
         btns.addWidget(self.mute)
         btns.addWidget(gear)
@@ -317,7 +371,7 @@ class MixerChannel(QWidget):
 
     def on_mute(self, on):
         self.ch.muted = on
-        self.mute.setText("·" if on else "♪")
+        self.mute.setIcon(icon("volume-off" if on else "volume"))
 
     def tick(self):
         self.meter.tick()
