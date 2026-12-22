@@ -66,9 +66,9 @@ class OutputSession:
         vb = int(c["vbitrate"])
         fps = int(c["fps"])
         cmd = [ff, "-y", "-loglevel", "warning",
-               "-thread_queue_size", "512", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{self.size[0]}x{self.size[1]}",
+               "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{self.size[0]}x{self.size[1]}",
                "-framerate", str(fps), "-i", "-",
-               "-thread_queue_size", "512", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", f"tcp://127.0.0.1:{self.port}?listen=1",
+               "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", f"tcp://127.0.0.1:{self.port}?listen=1",
                *video_codec_args(c), "-pix_fmt", "yuv420p",
                "-b:v", f"{vb}k", "-maxrate", f"{vb}k", "-bufsize", f"{vb * 2}k", "-g", str(fps * 2),
                "-c:a", "aac", "-b:a", f"{int(c['abitrate'])}k"]
